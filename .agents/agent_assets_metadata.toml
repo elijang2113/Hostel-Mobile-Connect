@@ -1,0 +1,8 @@
+uploads = []
+outputs = []
+
+[[generated]]
+id = "6Xo98f_A9imyOUYxPZgt4"
+uri = "file://artifacts/mobile/assets/images/icon.png"
+type = "image"
+title = "nextalk_icon"
