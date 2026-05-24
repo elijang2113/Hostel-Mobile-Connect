@@ -2,6 +2,7 @@ import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import React, { useEffect, useState } from "react";
+import { useTheme } from "@/lib/theme";
 import {
   ActivityIndicator,
   Alert,
@@ -23,6 +24,7 @@ import { supabase } from "@/lib/supabase";
 
 export default function SettingsScreen() {
   const colors = useColors();
+  const { resolved: themeResolved, toggle: toggleTheme } = useTheme();
   const insets = useSafeAreaInsets();
   const { user, profile, signOut, refreshProfile } = useAuth();
 
@@ -182,6 +184,27 @@ export default function SettingsScreen() {
         </View>
       </View>
 
+      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <View style={[styles.field, { flexDirection: "row", alignItems: "center", justifyContent: "space-between" }]}>
+          <View>
+            <Text style={[styles.label, { color: colors.mutedForeground }]}>THEME</Text>
+            <Text style={[styles.input, { color: colors.foreground, fontSize: 15, borderWidth: 0, padding: 0 }]}>
+              {themeResolved === "dark" ? "Dark mode" : "Light mode"}
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={toggleTheme}
+            style={[styles.themeToggleBtn, { backgroundColor: colors.muted }]}
+          >
+            <Feather
+              name={themeResolved === "dark" ? "sun" : "moon"}
+              size={20}
+              color={colors.primary}
+            />
+          </TouchableOpacity>
+        </View>
+      </View>
+
       <TouchableOpacity
         onPress={handleSave}
         disabled={saving}
@@ -323,6 +346,13 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontFamily: "Inter_400Regular",
     flex: 1,
+  },
+  themeToggleBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
   },
   signOutBtn: {
     flexDirection: "row",

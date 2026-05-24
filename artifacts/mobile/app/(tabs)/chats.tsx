@@ -20,10 +20,12 @@ import { ChatItem } from "@/components/ChatItem";
 import { useColors } from "@/hooks/useColors";
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
+import { useTheme } from "@/lib/theme";
 import type { ChatPreview, Friendship, Message, Profile } from "@/lib/types";
 
 export default function ChatsScreen() {
   const colors = useColors();
+  const { resolved: themeResolved, toggle: toggleTheme } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user } = useAuth();
@@ -191,12 +193,20 @@ export default function ChatsScreen() {
         ]}
       >
         <Text style={[styles.headerTitle, { color: colors.foreground }]}>Messages</Text>
-        <TouchableOpacity
-          onPress={() => setAddFriendModal(true)}
-          style={[styles.addBtn, { backgroundColor: colors.muted }]}
-        >
-          <Feather name="user-plus" size={18} color={colors.primary} />
-        </TouchableOpacity>
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <TouchableOpacity
+            onPress={toggleTheme}
+            style={[styles.addBtn, { backgroundColor: colors.muted }]}
+          >
+            <Feather name={themeResolved === "dark" ? "sun" : "moon"} size={18} color={colors.mutedForeground} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setAddFriendModal(true)}
+            style={[styles.addBtn, { backgroundColor: colors.muted }]}
+          >
+            <Feather name="user-plus" size={18} color={colors.primary} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       <View style={[styles.searchBar, { backgroundColor: colors.muted }]}>

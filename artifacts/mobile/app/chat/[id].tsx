@@ -40,6 +40,7 @@ import type { Message, Profile } from "@/lib/types";
 
 const TYPING_THROTTLE = 1500;
 const TYPING_EXPIRE = 3000;
+const QUICK_EMOJIS = ["😀","😂","😍","🥰","😎","🤔","😴","🥳","😭","🔥","❤️","👍","🙏","🎉","💜","✨","💯","🚀"];
 
 export default function ChatScreen() {
   const { id: friendId } = useLocalSearchParams<{ id: string }>();
@@ -56,6 +57,7 @@ export default function ChatScreen() {
   const [uploading, setUploading] = useState(false);
   const [friendTyping, setFriendTyping] = useState(false);
   const [showStickers, setShowStickers] = useState(false);
+  const [showEmoji, setShowEmoji] = useState(false);
 
   // Voice recording
   const [recording, setRecording] = useState(false);
@@ -318,13 +320,19 @@ export default function ChatScreen() {
   const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
   const isOnline = friend?.status === "online";
 
-  const renderMessage = ({ item }: { item: Message }) => {
+  const renderMessage = ({ item, index }: { item: Message; index: number }) => {
     const isMine = item.sender_id === user?.id;
+    // In an inverted FlatList, index+1 is the older message (shown above)
+    const older = messages[index + 1];
+    const showSeparator =
+      !older ||
+      new Date(item.created_at).getTime() - new Date(older.created_at).getTime() > 5 * 60 * 1000;
+
+    let bubble: React.ReactNode;
     if (item.media_type === "image" && item.media_url) {
-      return <ImageMessage uri={item.media_url} isMine={isMine} timestamp={item.created_at} />;
-    }
-    if (item.media_type === "audio" && item.media_url) {
-      return (
+      bubble = <ImageMessage uri={item.media_url} isMine={isMine} timestamp={item.created_at} />;
+    } else if (item.media_type === "audio" && item.media_url) {
+      bubble = (
         <AudioMessage
           uri={item.media_url}
           duration={item.media_duration_seconds}
@@ -332,8 +340,27 @@ export default function ChatScreen() {
           timestamp={item.created_at}
         />
       );
+    } else {
+      bubble = <MessageBubble message={item} isMine={isMine} />;
     }
-    return <MessageBubble message={item} isMine={isMine} />;
+
+    return (
+      <>
+        {bubble}
+        {showSeparator && (
+          <View style={styles.timeSepRow}>
+            <Text style={[styles.timeSepText, { color: colors.mutedForeground, backgroundColor: colors.background }]}>
+              {new Date(item.created_at).toLocaleString([], {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </Text>
+          </View>
+        )}
+      </>
+    );
   };
 
   return (
@@ -408,6 +435,21 @@ export default function ChatScreen() {
       {/* Sticker picker */}
       {showStickers && <StickerPicker onSelect={handleStickerSelect} />}
 
+      {/* Emoji quick-insert row */}
+      {showEmoji && !showStickers && (
+        <View style={[styles.emojiRow, { backgroundColor: colors.card, borderTopColor: colors.border }]}>
+          {QUICK_EMOJIS.map((e) => (
+            <TouchableOpacity
+              key={e}
+              onPress={() => setDraft((d) => d + e)}
+              style={styles.emojiBtn}
+            >
+              <Text style={styles.emojiChar}>{e}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      )}
+
       {/* Input bar */}
       <View
         style={[
@@ -415,7 +457,7 @@ export default function ChatScreen() {
           {
             backgroundColor: colors.background,
             borderTopColor: colors.border,
-            paddingBottom: showStickers ? 8 : bottomPad + 10,
+            paddingBottom: showStickers || showEmoji ? 8 : bottomPad + 10,
           },
         ]}
       >
@@ -462,15 +504,23 @@ export default function ChatScreen() {
               ]}
               onSubmitEditing={Platform.OS === "web" ? handleSend : undefined}
               blurOnSubmit={false}
-              onFocus={() => setShowStickers(false)}
+              onFocus={() => { setShowStickers(false); setShowEmoji(false); }}
             />
+
+            {/* Emoji toggle */}
+            <TouchableOpacity
+              onPress={() => { setShowEmoji((s) => !s); setShowStickers(false); }}
+              style={[styles.iconBtn, { backgroundColor: showEmoji ? colors.primary : colors.muted }]}
+            >
+              <Text style={{ fontSize: 18 }}>😊</Text>
+            </TouchableOpacity>
 
             {/* Sticker toggle */}
             <TouchableOpacity
-              onPress={() => setShowStickers((s) => !s)}
+              onPress={() => { setShowStickers((s) => !s); setShowEmoji(false); }}
               style={[styles.iconBtn, { backgroundColor: showStickers ? colors.primary : colors.muted }]}
             >
-              <Text style={{ fontSize: 18 }}>😊</Text>
+              <Text style={{ fontSize: 18 }}>🎭</Text>
             </TouchableOpacity>
 
             {/* Send or Mic */}
@@ -605,5 +655,35 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
+  },
+  timeSepRow: {
+    alignItems: "center",
+    marginVertical: 10,
+  },
+  timeSepText: {
+    fontSize: 11,
+    fontFamily: "Inter_400Regular",
+    paddingHorizontal: 10,
+    paddingVertical: 2,
+    borderRadius: 10,
+    overflow: "hidden",
+  },
+  emojiRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 2,
+  },
+  emojiBtn: {
+    width: 40,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 8,
+  },
+  emojiChar: {
+    fontSize: 22,
   },
 });

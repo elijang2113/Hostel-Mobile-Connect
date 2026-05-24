@@ -18,6 +18,7 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { IncomingCallModal } from "@/components/IncomingCallModal";
 import { AuthProvider } from "@/lib/auth";
 import { CallProvider } from "@/lib/calls";
+import { ThemeProvider } from "@/lib/theme";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -60,17 +61,19 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <ErrorBoundary>
-        <AuthProvider>
-          <QueryClientProvider client={queryClient}>
-            <GestureHandlerRootView style={{ flex: 1 }}>
-              <KeyboardProvider>
-                <CallProvider>
-                  <RootLayoutNav />
-                </CallProvider>
-              </KeyboardProvider>
-            </GestureHandlerRootView>
-          </QueryClientProvider>
-        </AuthProvider>
+        <ThemeProvider>
+          <AuthProvider>
+            <QueryClientProvider client={queryClient}>
+              <GestureHandlerRootView style={{ flex: 1 }}>
+                <KeyboardProvider>
+                  <CallProvider>
+                    <RootLayoutNav />
+                  </CallProvider>
+                </KeyboardProvider>
+              </GestureHandlerRootView>
+            </QueryClientProvider>
+          </AuthProvider>
+        </ThemeProvider>
       </ErrorBoundary>
     </SafeAreaProvider>
   );
