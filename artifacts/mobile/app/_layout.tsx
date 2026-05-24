@@ -13,8 +13,11 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { ActiveCallModal } from "@/components/ActiveCallModal";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { IncomingCallModal } from "@/components/IncomingCallModal";
 import { AuthProvider } from "@/lib/auth";
+import { CallProvider } from "@/lib/calls";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -22,18 +25,19 @@ const queryClient = new QueryClient();
 
 function RootLayoutNav() {
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="index" />
-      <Stack.Screen name="(auth)" />
-      <Stack.Screen name="(tabs)" />
-      <Stack.Screen
-        name="chat/[id]"
-        options={{
-          headerShown: false,
-          animation: "slide_from_right",
-        }}
-      />
-    </Stack>
+    <>
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="index" />
+        <Stack.Screen name="(auth)" />
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen
+          name="chat/[id]"
+          options={{ headerShown: false, animation: "slide_from_right" }}
+        />
+      </Stack>
+      <IncomingCallModal />
+      <ActiveCallModal />
+    </>
   );
 }
 
@@ -60,7 +64,9 @@ export default function RootLayout() {
           <QueryClientProvider client={queryClient}>
             <GestureHandlerRootView style={{ flex: 1 }}>
               <KeyboardProvider>
-                <RootLayoutNav />
+                <CallProvider>
+                  <RootLayoutNav />
+                </CallProvider>
               </KeyboardProvider>
             </GestureHandlerRootView>
           </QueryClientProvider>

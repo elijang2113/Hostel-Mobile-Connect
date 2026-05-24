@@ -1,5 +1,6 @@
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import * as ImagePicker from "expo-image-picker";
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -17,6 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Avatar } from "@/components/Avatar";
 import { useColors } from "@/hooks/useColors";
 import { useAuth } from "@/lib/auth";
+import { uploadMedia } from "@/lib/storage";
 import { supabase } from "@/lib/supabase";
 
 export default function SettingsScreen() {
@@ -28,6 +30,7 @@ export default function SettingsScreen() {
   const [username, setUsername] = useState("");
   const [saving, setSaving] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   useEffect(() => {
     if (profile) {
@@ -36,13 +39,41 @@ export default function SettingsScreen() {
     }
   }, [profile]);
 
+  const pickAvatar = async () => {
+    if (!user) return;
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.7,
+    });
+    if (result.canceled || !result.assets[0]) return;
+
+    const asset = result.assets[0];
+    setUploadingAvatar(true);
+    try {
+      const mime = asset.mimeType ?? "image/jpeg";
+      const url = await uploadMedia(user.id, asset.uri, "avatar", mime);
+      await supabase.from("profiles").update({ avatar_url: url }).eq("id", user.id);
+      await refreshProfile();
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (e) {
+      Alert.alert("Upload failed", e instanceof Error ? e.message : "Try again");
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   const handleSave = async () => {
     if (!user) return;
     setSaving(true);
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const { error } = await supabase
       .from("profiles")
-      .update({ display_name: displayName, username: username.toLowerCase().replace(/\s+/g, "") })
+      .update({
+        display_name: displayName.trim() || profile?.display_name,
+        username: username.toLowerCase().replace(/\s+/g, ""),
+      })
       .eq("id", user.id);
     setSaving(false);
     if (!error) {
@@ -52,10 +83,7 @@ export default function SettingsScreen() {
   };
 
   const handleSignOut = () => {
-    if (Platform.OS === "web") {
-      signOut();
-      return;
-    }
+    if (Platform.OS === "web") { signOut(); return; }
     Alert.alert("Sign out", "Are you sure you want to sign out?", [
       { text: "Cancel", style: "cancel" },
       {
@@ -87,17 +115,43 @@ export default function SettingsScreen() {
         styles.container,
         { paddingTop: topPad + 12, paddingBottom: bottomPad + 80 },
       ]}
+      showsVerticalScrollIndicator={false}
     >
       <Text style={[styles.title, { color: colors.foreground }]}>Profile</Text>
 
       <View style={styles.avatarSection}>
-        <Avatar name={profile.display_name} size={80} online />
-        <View>
+        <TouchableOpacity
+          onPress={pickAvatar}
+          activeOpacity={0.8}
+          disabled={uploadingAvatar}
+          style={styles.avatarTouch}
+        >
+          <Avatar
+            name={profile.display_name}
+            avatarUrl={profile.avatar_url}
+            size={88}
+            online
+          />
+          <View
+            style={[styles.avatarEditBadge, { backgroundColor: colors.primary }]}
+          >
+            {uploadingAvatar ? (
+              <ActivityIndicator size="small" color="#fff" />
+            ) : (
+              <Feather name="camera" size={14} color="#fff" />
+            )}
+          </View>
+        </TouchableOpacity>
+
+        <View style={{ gap: 3 }}>
           <Text style={[styles.profileName, { color: colors.foreground }]}>
             {profile.display_name}
           </Text>
           <Text style={[styles.profileUsername, { color: colors.mutedForeground }]}>
             @{profile.username}
+          </Text>
+          <Text style={[styles.avatarHint, { color: colors.mutedForeground }]}>
+            Tap photo to change
           </Text>
         </View>
       </View>
@@ -108,15 +162,9 @@ export default function SettingsScreen() {
           <TextInput
             value={displayName}
             onChangeText={setDisplayName}
-            style={[
-              styles.input,
-              {
-                color: colors.foreground,
-                backgroundColor: colors.input,
-                borderColor: colors.border,
-              },
-            ]}
+            style={[styles.input, { color: colors.foreground, backgroundColor: colors.input, borderColor: colors.border }]}
             placeholderTextColor={colors.mutedForeground}
+            placeholder="Your name"
           />
         </View>
         <View style={[styles.divider, { backgroundColor: colors.border }]} />
@@ -127,15 +175,9 @@ export default function SettingsScreen() {
             onChangeText={(t) => setUsername(t.toLowerCase().replace(/\s+/g, ""))}
             autoCapitalize="none"
             autoCorrect={false}
-            style={[
-              styles.input,
-              {
-                color: colors.foreground,
-                backgroundColor: colors.input,
-                borderColor: colors.border,
-              },
-            ]}
+            style={[styles.input, { color: colors.foreground, backgroundColor: colors.input, borderColor: colors.border }]}
             placeholderTextColor={colors.mutedForeground}
+            placeholder="username"
           />
         </View>
       </View>
@@ -156,9 +198,7 @@ export default function SettingsScreen() {
         )}
       </TouchableOpacity>
 
-      <View
-        style={[styles.infoCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-      >
+      <View style={[styles.infoCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <View style={styles.infoRow}>
           <Feather name="mail" size={16} color={colors.mutedForeground} />
           <Text style={[styles.infoLabel, { color: colors.mutedForeground }]}>Email</Text>
@@ -172,10 +212,7 @@ export default function SettingsScreen() {
         onPress={handleSignOut}
         disabled={signingOut}
         activeOpacity={0.8}
-        style={[
-          styles.signOutBtn,
-          { borderColor: colors.destructive, opacity: signingOut ? 0.7 : 1 },
-        ]}
+        style={[styles.signOutBtn, { borderColor: colors.destructive, opacity: signingOut ? 0.7 : 1 }]}
       >
         <Feather name="log-out" size={16} color={colors.destructive} />
         <Text style={[styles.signOutText, { color: colors.destructive }]}>Sign out</Text>
@@ -186,10 +223,7 @@ export default function SettingsScreen() {
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
-  container: {
-    paddingHorizontal: 16,
-    gap: 16,
-  },
+  container: { paddingHorizontal: 16, gap: 16 },
   title: {
     fontSize: 28,
     fontFamily: "Inter_700Bold",
@@ -202,12 +236,32 @@ const styles = StyleSheet.create({
     gap: 16,
     paddingVertical: 8,
   },
+  avatarTouch: {
+    position: "relative",
+  },
+  avatarEditBadge: {
+    position: "absolute",
+    bottom: 0,
+    right: 0,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 2,
+    borderColor: "#0d0b14",
+  },
   profileName: {
     fontSize: 20,
     fontFamily: "Inter_700Bold",
   },
   profileUsername: {
     fontSize: 14,
+    fontFamily: "Inter_400Regular",
+    marginTop: 2,
+  },
+  avatarHint: {
+    fontSize: 12,
     fontFamily: "Inter_400Regular",
     marginTop: 2,
   },

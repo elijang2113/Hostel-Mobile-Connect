@@ -1,3 +1,4 @@
+import { Image } from "expo-image";
 import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -5,6 +6,7 @@ import { useColors } from "@/hooks/useColors";
 
 interface AvatarProps {
   name: string;
+  avatarUrl?: string | null;
   size?: number;
   online?: boolean;
 }
@@ -24,7 +26,7 @@ function getColor(name: string): string {
   return `hsl(${hue}, 60%, 42%)`;
 }
 
-export function Avatar({ name, size = 44, online }: AvatarProps) {
+export function Avatar({ name, avatarUrl, size = 44, online }: AvatarProps) {
   const colors = useColors();
   const initials = getInitials(name);
   const bg = getColor(name);
@@ -32,21 +34,25 @@ export function Avatar({ name, size = 44, online }: AvatarProps) {
 
   return (
     <View style={{ width: size, height: size }}>
-      <View
-        style={[
-          styles.circle,
-          { width: size, height: size, borderRadius: size / 2, backgroundColor: bg },
-        ]}
-      >
-        <Text
+      {avatarUrl ? (
+        <Image
+          source={{ uri: avatarUrl }}
+          style={{ width: size, height: size, borderRadius: size / 2 }}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+        />
+      ) : (
+        <View
           style={[
-            styles.initials,
-            { fontSize: size * 0.36, color: "#fff" },
+            styles.circle,
+            { width: size, height: size, borderRadius: size / 2, backgroundColor: bg },
           ]}
         >
-          {initials}
-        </Text>
-      </View>
+          <Text style={[styles.initials, { fontSize: size * 0.36, color: "#fff" }]}>
+            {initials}
+          </Text>
+        </View>
+      )}
       {online !== undefined && (
         <View
           style={[

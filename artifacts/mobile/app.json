@@ -14,10 +14,20 @@
       "backgroundColor": "#0d0b14"
     },
     "ios": {
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "NexTalk needs camera access to send photos.",
+        "NSPhotoLibraryUsageDescription": "NexTalk needs photo library access to send images.",
+        "NSMicrophoneUsageDescription": "NexTalk needs microphone access for voice messages and calls."
+      }
     },
     "android": {
-      "backgroundColor": "#0d0b14"
+      "backgroundColor": "#0d0b14",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
       "favicon": "./assets/images/icon.png"
@@ -30,7 +40,20 @@
         }
       ],
       "expo-font",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "NexTalk needs access to your photos to send images.",
+          "cameraPermission": "NexTalk needs access to your camera to take photos."
+        }
+      ],
+      [
+        "expo-av",
+        {
+          "microphonePermission": "NexTalk needs access to your microphone for voice messages."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

@@ -1,7 +1,8 @@
 import { Feather } from "@expo/vector-icons";
+import { AudioRecorder, RecordingPresets } from "expo-audio";
 import * as Haptics from "expo-haptics";
+import * as ImagePicker from "expo-image-picker";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import React, {
   useCallback,
   useEffect,
@@ -9,7 +10,11 @@ import React, {
   useState,
 } from "react";
 import {
+  ActionSheetIOS,
   ActivityIndicator,
+  Alert,
+  Animated,
+  Easing,
   FlatList,
   Platform,
   StyleSheet,
@@ -18,12 +23,18 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AudioMessage } from "@/components/AudioMessage";
 import { Avatar } from "@/components/Avatar";
+import { ImageMessage } from "@/components/ImageMessage";
 import { MessageBubble } from "@/components/MessageBubble";
+import { StickerPicker } from "@/components/StickerPicker";
 import { useColors } from "@/hooks/useColors";
 import { useAuth } from "@/lib/auth";
+import { useCalls } from "@/lib/calls";
+import { uploadMedia } from "@/lib/storage";
 import { supabase } from "@/lib/supabase";
 import type { Message, Profile } from "@/lib/types";
 
@@ -36,14 +47,24 @@ export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user } = useAuth();
+  const { startCall } = useCalls();
 
   const [friend, setFriend] = useState<Profile | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
   const [loadingMsgs, setLoadingMsgs] = useState(true);
-  const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [friendTyping, setFriendTyping] = useState(false);
+  const [showStickers, setShowStickers] = useState(false);
 
+  // Voice recording
+  const [recording, setRecording] = useState(false);
+  const [recordSecs, setRecordSecs] = useState(0);
+  const recorderRef = useRef<AudioRecorder | null>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recPulse = useRef(new Animated.Value(1)).current;
+
+  // Typing
   const typingChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const lastTypingSentRef = useRef<number>(0);
   const stopTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -51,13 +72,10 @@ export default function ChatScreen() {
 
   const channelKey = [user?.id ?? "", friendId ?? ""].sort().join("_");
 
+  // Load friend & messages
   const loadFriend = useCallback(async () => {
     if (!friendId) return;
-    const { data } = await supabase
-      .from("profiles")
-      .select("*")
-      .eq("id", friendId)
-      .single();
+    const { data } = await supabase.from("profiles").select("*").eq("id", friendId).single();
     setFriend(data as Profile);
   }, [friendId]);
 
@@ -70,11 +88,9 @@ export default function ChatScreen() {
         `and(sender_id.eq.${user.id},receiver_id.eq.${friendId}),and(sender_id.eq.${friendId},receiver_id.eq.${user.id})`
       )
       .order("created_at", { ascending: false })
-      .limit(60);
+      .limit(80);
     setMessages((data as Message[]) ?? []);
     setLoadingMsgs(false);
-
-    // Mark received messages as read
     await supabase
       .from("messages")
       .update({ read: true })
@@ -91,106 +107,63 @@ export default function ChatScreen() {
   // Realtime messages
   useEffect(() => {
     if (!user || !friendId) return;
-    const channel = supabase
-      .channel(`messages_${channelKey}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "messages",
-          filter: `receiver_id=eq.${user.id}`,
-        },
+    const ch = supabase
+      .channel(`msgs_${channelKey}`)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages", filter: `receiver_id=eq.${user.id}` },
         (payload) => {
           const msg = payload.new as Message;
           if (msg.sender_id !== friendId) return;
           setMessages((prev) => [msg, ...prev]);
-          supabase
-            .from("messages")
-            .update({ read: true })
-            .eq("id", msg.id);
+          supabase.from("messages").update({ read: true }).eq("id", msg.id);
         }
       )
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "messages",
-          filter: `sender_id=eq.${user.id}`,
-        },
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "messages", filter: `sender_id=eq.${user.id}` },
         (payload) => {
           const updated = payload.new as Message;
-          setMessages((prev) =>
-            prev.map((m) => (m.id === updated.id ? updated : m))
-          );
+          setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
         }
       )
       .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    return () => { supabase.removeChannel(ch); };
   }, [user, friendId, channelKey]);
 
-  // Typing indicator via broadcast
+  // Typing channel
   useEffect(() => {
     if (!user || !friendId) return;
-    const channel = supabase
+    const ch = supabase
       .channel(`typing_${channelKey}`)
       .on("broadcast", { event: "typing" }, (payload) => {
-        if (payload.payload?.from === friendId) {
-          setFriendTyping(true);
-          if (typingExpireRef.current) clearTimeout(typingExpireRef.current);
-          typingExpireRef.current = setTimeout(
-            () => setFriendTyping(false),
-            TYPING_EXPIRE
-          );
-        }
+        if (payload.payload?.from !== friendId) return;
+        setFriendTyping(true);
+        if (typingExpireRef.current) clearTimeout(typingExpireRef.current);
+        typingExpireRef.current = setTimeout(() => setFriendTyping(false), TYPING_EXPIRE);
       })
       .on("broadcast", { event: "stop_typing" }, (payload) => {
-        if (payload.payload?.from === friendId) {
-          setFriendTyping(false);
-        }
+        if (payload.payload?.from !== friendId) return;
+        setFriendTyping(false);
       })
       .subscribe();
-    typingChannelRef.current = channel;
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    typingChannelRef.current = ch;
+    return () => { supabase.removeChannel(ch); };
   }, [user, friendId, channelKey]);
 
-  const handleDraftChange = (text: string) => {
-    setDraft(text);
-    if (!user || !typingChannelRef.current) return;
-    const now = Date.now();
-    if (now - lastTypingSentRef.current > TYPING_THROTTLE) {
-      lastTypingSentRef.current = now;
-      typingChannelRef.current.send({
-        type: "broadcast",
-        event: "typing",
-        payload: { from: user.id },
-      });
-    }
-    if (stopTypingTimerRef.current) clearTimeout(stopTypingTimerRef.current);
-    stopTypingTimerRef.current = setTimeout(() => {
-      typingChannelRef.current?.send({
-        type: "broadcast",
-        event: "stop_typing",
-        payload: { from: user.id },
-      });
-    }, 1500);
-  };
+  // Recording pulse animation
+  useEffect(() => {
+    if (!recording) { recPulse.setValue(1); return; }
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.timing(recPulse, { toValue: 1.3, duration: 600, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        Animated.timing(recPulse, { toValue: 1, duration: 600, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+      ])
+    );
+    anim.start();
+    return () => anim.stop();
+  }, [recording, recPulse]);
 
-  const sendMessage = async () => {
-    const content = draft.trim();
-    if (!content || !user || !friendId || sending) return;
-    setDraft("");
-    setSending(true);
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-
-    const tempId = `${Date.now()}${Math.random().toString(36).slice(2, 9)}`;
+  // ─── Send text / sticker ───────────────────────────────────────────────────
+  const sendText = async (content: string) => {
+    if (!content.trim() || !user || !friendId) return;
+    const tempId = `tmp_${Date.now()}`;
     const optimistic: Message = {
       id: tempId,
       sender_id: user.id,
@@ -200,27 +173,168 @@ export default function ChatScreen() {
       read: false,
     };
     setMessages((prev) => [optimistic, ...prev]);
-
-    const { data, error } = await supabase.from("messages").insert({
-      sender_id: user.id,
-      receiver_id: friendId,
-      content,
-    }).select().single();
-
-    setSending(false);
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const { data, error } = await supabase
+      .from("messages")
+      .insert({ sender_id: user.id, receiver_id: friendId, content })
+      .select()
+      .single();
     if (!error && data) {
-      setMessages((prev) =>
-        prev.map((m) => (m.id === tempId ? (data as Message) : m))
-      );
+      setMessages((prev) => prev.map((m) => (m.id === tempId ? (data as Message) : m)));
     } else {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
     }
   };
 
-  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
-  const topPad = Platform.OS === "web" ? 67 : 0;
+  const handleSend = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft("");
+    setShowStickers(false);
+    await sendText(text);
+  };
 
+  const handleStickerSelect = async (sticker: string) => {
+    setShowStickers(false);
+    await sendText(sticker);
+  };
+
+  // ─── Handle typing broadcast ───────────────────────────────────────────────
+  const handleDraftChange = (text: string) => {
+    setDraft(text);
+    if (!user || !typingChannelRef.current) return;
+    const now = Date.now();
+    if (now - lastTypingSentRef.current > TYPING_THROTTLE) {
+      lastTypingSentRef.current = now;
+      typingChannelRef.current.send({ type: "broadcast", event: "typing", payload: { from: user.id } });
+    }
+    if (stopTypingTimerRef.current) clearTimeout(stopTypingTimerRef.current);
+    stopTypingTimerRef.current = setTimeout(() => {
+      typingChannelRef.current?.send({ type: "broadcast", event: "stop_typing", payload: { from: user.id } });
+    }, 1500);
+  };
+
+  // ─── Image picker ──────────────────────────────────────────────────────────
+  const pickImage = async (source: "gallery" | "camera") => {
+    if (!user || !friendId) return;
+    let result;
+    if (source === "camera") {
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== "granted") { Alert.alert("Camera access needed"); return; }
+      result = await ImagePicker.launchCameraAsync({ quality: 0.8, mediaTypes: ["images"] });
+    } else {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== "granted") { Alert.alert("Photo access needed"); return; }
+      result = await ImagePicker.launchImageLibraryAsync({ quality: 0.8, mediaTypes: ["images"], allowsMultipleSelection: false });
+    }
+    if (result.canceled || !result.assets[0]) return;
+    const asset = result.assets[0];
+    setUploading(true);
+    setShowStickers(false);
+    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    try {
+      const mime = asset.mimeType ?? "image/jpeg";
+      const url = await uploadMedia(user.id, asset.uri, "image", mime);
+      const { data, error } = await supabase
+        .from("messages")
+        .insert({ sender_id: user.id, receiver_id: friendId, content: null, media_url: url, media_type: "image" })
+        .select().single();
+      if (!error && data) setMessages((prev) => [data as Message, ...prev]);
+    } catch (e) {
+      Alert.alert("Upload failed", e instanceof Error ? e.message : "Try again");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const showImageOptions = () => {
+    if (Platform.OS === "ios") {
+      ActionSheetIOS.showActionSheetWithOptions(
+        { options: ["Cancel", "Take Photo", "Choose from Library"], cancelButtonIndex: 0 },
+        (idx) => { if (idx === 1) pickImage("camera"); else if (idx === 2) pickImage("gallery"); }
+      );
+    } else {
+      Alert.alert("Send Image", undefined, [
+        { text: "Take Photo", onPress: () => pickImage("camera") },
+        { text: "Choose from Library", onPress: () => pickImage("gallery") },
+        { text: "Cancel", style: "cancel" },
+      ]);
+    }
+  };
+
+  // ─── Voice recording ───────────────────────────────────────────────────────
+  const startRecording = async () => {
+    if (!user) return;
+    try {
+      const { granted } = await AudioRecorder.requestPermissionsAsync();
+      if (!granted) { Alert.alert("Microphone access needed"); return; }
+      const rec = new AudioRecorder(RecordingPresets.HIGH_QUALITY);
+      await rec.prepareToRecordAsync();
+      recorderRef.current = rec;
+      rec.record();
+      setRecording(true);
+      setRecordSecs(0);
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      recordTimerRef.current = setInterval(() => setRecordSecs((s) => s + 1), 1000);
+    } catch (e) {
+      Alert.alert("Could not start recording", e instanceof Error ? e.message : "");
+    }
+  };
+
+  const stopRecording = async (cancel = false) => {
+    if (!recorderRef.current) return;
+    if (recordTimerRef.current) { clearInterval(recordTimerRef.current); recordTimerRef.current = null; }
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    try {
+      const durationSecs = rec.currentTime;
+      await rec.stop();
+      setRecording(false);
+      setRecordSecs(0);
+      if (cancel || durationSecs < 0.5 || !user || !friendId) return;
+      const uri = rec.uri;
+      if (!uri) return;
+      setUploading(true);
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      const url = await uploadMedia(user.id, uri, "audio", "audio/m4a");
+      const { data, error } = await supabase
+        .from("messages")
+        .insert({ sender_id: user.id, receiver_id: friendId, content: null, media_url: url, media_type: "audio", media_duration_seconds: Math.round(durationSecs) })
+        .select().single();
+      if (!error && data) setMessages((prev) => [data as Message, ...prev]);
+    } catch (e) {
+      setRecording(false);
+      Alert.alert("Voice note failed", e instanceof Error ? e.message : "Try again");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  function fmtRec(s: number) {
+    return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, "0")}`;
+  }
+
+  // ─── Render ────────────────────────────────────────────────────────────────
+  const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
   const isOnline = friend?.status === "online";
+
+  const renderMessage = ({ item }: { item: Message }) => {
+    const isMine = item.sender_id === user?.id;
+    if (item.media_type === "image" && item.media_url) {
+      return <ImageMessage uri={item.media_url} isMine={isMine} timestamp={item.created_at} />;
+    }
+    if (item.media_type === "audio" && item.media_url) {
+      return (
+        <AudioMessage
+          uri={item.media_url}
+          duration={item.media_duration_seconds}
+          isMine={isMine}
+          timestamp={item.created_at}
+        />
+      );
+    }
+    return <MessageBubble message={item} isMine={isMine} />;
+  };
 
   return (
     <KeyboardAvoidingView
@@ -228,66 +342,58 @@ export default function ChatScreen() {
       behavior="padding"
       keyboardVerticalOffset={0}
     >
-      <Stack.Screen
-        options={{
-          headerShown: true,
-          headerTransparent: true,
-          headerTitle: () =>
-            friend ? (
-              <View style={styles.headerTitle}>
-                <Text
-                  style={[styles.headerName, { color: colors.foreground }]}
-                  numberOfLines={1}
-                >
-                  {friend.display_name}
-                </Text>
-                <Text
-                  style={[
-                    styles.headerStatus,
-                    { color: isOnline ? colors.online : colors.mutedForeground },
-                  ]}
-                >
-                  {isOnline ? "online" : "offline"}
-                </Text>
-              </View>
-            ) : null,
-          headerLeft: () => (
-            <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-              <Feather name="arrow-left" size={22} color={colors.foreground} />
-            </TouchableOpacity>
-          ),
-          headerRight: () =>
-            friend ? (
-              <Avatar name={friend.display_name} size={34} online={isOnline} />
-            ) : null,
-          headerStyle: { backgroundColor: colors.background },
-          headerShadowVisible: false,
-          headerBackVisible: false,
-        }}
-      />
+      {/* Header */}
+      <Stack.Screen options={{ headerShown: false }} />
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: Platform.OS === "web" ? 67 : insets.top,
+            backgroundColor: colors.background,
+            borderBottomColor: colors.border,
+          },
+        ]}
+      >
+        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+          <Feather name="arrow-left" size={22} color={colors.foreground} />
+        </TouchableOpacity>
+        {friend && (
+          <TouchableOpacity style={styles.headerCenter} activeOpacity={0.7}>
+            <Avatar name={friend.display_name} avatarUrl={friend.avatar_url} size={36} online={isOnline} />
+            <View>
+              <Text style={[styles.headerName, { color: colors.foreground }]} numberOfLines={1}>
+                {friend.display_name}
+              </Text>
+              <Text style={[styles.headerStatus, { color: isOnline ? colors.online : colors.mutedForeground }]}>
+                {isOnline ? "online" : "offline"}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity
+          onPress={() => friend && startCall(friend)}
+          style={[styles.callBtn, { backgroundColor: colors.muted }]}
+        >
+          <Feather name="phone" size={18} color={colors.primary} />
+        </TouchableOpacity>
+      </View>
 
-      <View style={{ flex: 1, paddingTop: topPad + 56 }}>
+      {/* Messages */}
+      <View style={{ flex: 1 }}>
         {loadingMsgs ? (
-          <View style={styles.center}>
-            <ActivityIndicator color={colors.primary} />
-          </View>
+          <View style={styles.center}><ActivityIndicator color={colors.primary} /></View>
         ) : (
           <FlatList
             data={messages}
             keyExtractor={(item) => item.id}
-            renderItem={({ item }) => (
-              <MessageBubble message={item} isMine={item.sender_id === user?.id} />
-            )}
+            renderItem={renderMessage}
             inverted
-            scrollEnabled={!!messages.length}
             showsVerticalScrollIndicator={false}
             contentContainerStyle={{ paddingTop: 12, paddingBottom: 8 }}
             ListHeaderComponent={
               friendTyping ? (
-                <View style={[styles.typingRow, { paddingHorizontal: 16 }]}>
-                  <View
-                    style={[styles.typingBubble, { backgroundColor: colors.muted }]}
-                  >
+                <View style={styles.typingRow}>
+                  <View style={[styles.typingBubble, { backgroundColor: colors.muted }]}>
                     <Text style={[styles.typingText, { color: colors.mutedForeground }]}>
                       {friend?.display_name ?? "Friend"} is typing...
                     </Text>
@@ -299,51 +405,90 @@ export default function ChatScreen() {
         )}
       </View>
 
+      {/* Sticker picker */}
+      {showStickers && <StickerPicker onSelect={handleStickerSelect} />}
+
+      {/* Input bar */}
       <View
         style={[
           styles.inputBar,
           {
             backgroundColor: colors.background,
             borderTopColor: colors.border,
-            paddingBottom: bottomPad + 10,
+            paddingBottom: showStickers ? 8 : bottomPad + 10,
           },
         ]}
       >
-        <TextInput
-          value={draft}
-          onChangeText={handleDraftChange}
-          placeholder="Message..."
-          placeholderTextColor={colors.mutedForeground}
-          multiline
-          style={[
-            styles.textInput,
-            {
-              backgroundColor: colors.input,
-              borderColor: colors.border,
-              color: colors.foreground,
-            },
-          ]}
-          onSubmitEditing={Platform.OS === "web" ? sendMessage : undefined}
-          blurOnSubmit={false}
-        />
-        <TouchableOpacity
-          onPress={sendMessage}
-          disabled={!draft.trim() || sending}
-          activeOpacity={0.8}
-          style={[
-            styles.sendBtn,
-            {
-              backgroundColor:
-                draft.trim() && !sending ? colors.primary : colors.muted,
-            },
-          ]}
-        >
-          <Feather
-            name="send"
-            size={18}
-            color={draft.trim() && !sending ? "#fff" : colors.mutedForeground}
-          />
-        </TouchableOpacity>
+        {recording ? (
+          // Recording UI
+          <View style={styles.recordingRow}>
+            <TouchableOpacity
+              onPress={() => stopRecording(true)}
+              style={[styles.recCancelBtn, { backgroundColor: colors.muted }]}
+            >
+              <Feather name="trash-2" size={16} color={colors.destructive} />
+            </TouchableOpacity>
+            <Animated.View style={[styles.recDot, { backgroundColor: "#ef4444", transform: [{ scale: recPulse }] }]} />
+            <Text style={[styles.recTimer, { color: colors.foreground }]}>{fmtRec(recordSecs)}</Text>
+            <Text style={[styles.recHint, { color: colors.mutedForeground }]}>Recording...</Text>
+            <TouchableOpacity
+              onPress={() => stopRecording(false)}
+              style={[styles.recSendBtn, { backgroundColor: colors.primary }]}
+            >
+              <Feather name="send" size={18} color="#fff" />
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View style={styles.inputRow}>
+            {/* Attach */}
+            <TouchableOpacity onPress={showImageOptions} style={[styles.iconBtn, { backgroundColor: colors.muted }]} disabled={uploading}>
+              {uploading ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Feather name="image" size={18} color={colors.mutedForeground} />
+              )}
+            </TouchableOpacity>
+
+            {/* Text input */}
+            <TextInput
+              value={draft}
+              onChangeText={handleDraftChange}
+              placeholder="Message..."
+              placeholderTextColor={colors.mutedForeground}
+              multiline
+              style={[
+                styles.textInput,
+                { backgroundColor: colors.input, borderColor: colors.border, color: colors.foreground },
+              ]}
+              onSubmitEditing={Platform.OS === "web" ? handleSend : undefined}
+              blurOnSubmit={false}
+              onFocus={() => setShowStickers(false)}
+            />
+
+            {/* Sticker toggle */}
+            <TouchableOpacity
+              onPress={() => setShowStickers((s) => !s)}
+              style={[styles.iconBtn, { backgroundColor: showStickers ? colors.primary : colors.muted }]}
+            >
+              <Text style={{ fontSize: 18 }}>😊</Text>
+            </TouchableOpacity>
+
+            {/* Send or Mic */}
+            {draft.trim() ? (
+              <TouchableOpacity onPress={handleSend} style={[styles.sendBtn, { backgroundColor: colors.primary }]}>
+                <Feather name="send" size={18} color="#fff" />
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                onPress={startRecording}
+                disabled={uploading}
+                style={[styles.sendBtn, { backgroundColor: colors.muted }]}
+              >
+                <Feather name="mic" size={18} color={colors.primary} />
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
       </View>
     </KeyboardAvoidingView>
   );
@@ -352,20 +497,33 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
-  headerTitle: { alignItems: "center" },
-  headerName: {
-    fontSize: 16,
-    fontFamily: "Inter_600SemiBold",
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    gap: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  headerStatus: {
-    fontSize: 12,
-    fontFamily: "Inter_400Regular",
+  backBtn: { padding: 4 },
+  headerCenter: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
   },
-  backBtn: {
-    paddingHorizontal: 4,
+  headerName: { fontSize: 15, fontFamily: "Inter_600SemiBold" },
+  headerStatus: { fontSize: 12, fontFamily: "Inter_400Regular" },
+  callBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
   },
   typingRow: {
     flexDirection: "row",
+    paddingHorizontal: 16,
     marginBottom: 8,
     marginTop: 4,
   },
@@ -375,31 +533,73 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderBottomLeftRadius: 4,
   },
-  typingText: {
-    fontSize: 13,
-    fontFamily: "Inter_400Regular",
-  },
+  typingText: { fontSize: 13, fontFamily: "Inter_400Regular" },
   inputBar: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingTop: 8,
+  },
+  inputRow: {
     flexDirection: "row",
     alignItems: "flex-end",
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  iconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
   },
   textInput: {
     flex: 1,
-    minHeight: 44,
+    minHeight: 40,
     maxHeight: 120,
-    borderRadius: 22,
+    borderRadius: 20,
     borderWidth: 1,
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 12,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 10,
     fontSize: 15,
     fontFamily: "Inter_400Regular",
   },
   sendBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  recordingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    height: 48,
+    paddingHorizontal: 4,
+  },
+  recCancelBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  recDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  recTimer: {
+    fontSize: 17,
+    fontFamily: "Inter_600SemiBold",
+    minWidth: 44,
+  },
+  recHint: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: "Inter_400Regular",
+  },
+  recSendBtn: {
     width: 44,
     height: 44,
     borderRadius: 22,
