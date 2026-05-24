@@ -30,7 +30,9 @@ import { AudioMessage } from "@/components/AudioMessage";
 import { Avatar } from "@/components/Avatar";
 import { ImageMessage } from "@/components/ImageMessage";
 import { MessageBubble } from "@/components/MessageBubble";
+import { ReplyPreview } from "@/components/ReplyPreview";
 import { StickerPicker } from "@/components/StickerPicker";
+import { ViewOnceImage } from "@/components/ViewOnceImage";
 import { useColors } from "@/hooks/useColors";
 import { useAuth } from "@/lib/auth";
 import { useCalls } from "@/lib/calls";
@@ -58,6 +60,8 @@ export default function ChatScreen() {
   const [friendTyping, setFriendTyping] = useState(false);
   const [showStickers, setShowStickers] = useState(false);
   const [showEmoji, setShowEmoji] = useState(false);
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [isViewOnce, setIsViewOnce] = useState(false);
 
   // Voice recording
   const [recording, setRecording] = useState(false);
@@ -85,7 +89,7 @@ export default function ChatScreen() {
     if (!user || !friendId) return;
     const { data } = await supabase
       .from("messages")
-      .select("*")
+      .select(`*, reply_to:messages(*)`)
       .or(
         `and(sender_id.eq.${user.id},receiver_id.eq.${friendId}),and(sender_id.eq.${friendId},receiver_id.eq.${user.id})`
       )
@@ -163,7 +167,7 @@ export default function ChatScreen() {
   }, [recording, recPulse]);
 
   // ─── Send text / sticker ───────────────────────────────────────────────────
-  const sendText = async (content: string) => {
+  const sendText = async (content: string, replyToId?: string) => {
     if (!content.trim() || !user || !friendId) return;
     const tempId = `tmp_${Date.now()}`;
     const optimistic: Message = {
@@ -173,13 +177,14 @@ export default function ChatScreen() {
       content,
       created_at: new Date().toISOString(),
       read: false,
+      reply_to_id: replyToId ?? null,
     };
     setMessages((prev) => [optimistic, ...prev]);
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const { data, error } = await supabase
       .from("messages")
-      .insert({ sender_id: user.id, receiver_id: friendId, content })
-      .select()
+      .insert({ sender_id: user.id, receiver_id: friendId, content, reply_to_id: replyToId ?? null })
+      .select(`*, reply_to:messages(*)`)
       .single();
     if (!error && data) {
       setMessages((prev) => prev.map((m) => (m.id === tempId ? (data as Message) : m)));
@@ -191,14 +196,36 @@ export default function ChatScreen() {
   const handleSend = async () => {
     const text = draft.trim();
     if (!text) return;
+    const rId = replyTo?.id;
     setDraft("");
+    setReplyTo(null);
     setShowStickers(false);
-    await sendText(text);
+    await sendText(text, rId);
   };
 
   const handleStickerSelect = async (sticker: string) => {
     setShowStickers(false);
-    await sendText(sticker);
+    const rId = replyTo?.id;
+    setReplyTo(null);
+    await sendText(sticker, rId);
+  };
+
+  // ─── Unsend / Delete ───────────────────────────────────────────────────────
+  const handleUnsend = async (msg: Message) => {
+    await supabase.from("messages").update({ unsent_at: new Date().toISOString(), content: null, media_url: null }).eq("id", msg.id);
+    setMessages((prev) => prev.map((m) => m.id === msg.id ? { ...m, unsent_at: new Date().toISOString(), content: null } : m));
+  };
+
+  const handleDeleteForMe = async (msg: Message) => {
+    if (!user) return;
+    const updated = Array.from(new Set([...(msg.deleted_for_ids ?? []), user.id]));
+    await supabase.from("messages").update({ deleted_for_ids: updated }).eq("id", msg.id);
+    setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+  };
+
+  const handleDeleteForEveryone = async (msg: Message) => {
+    await supabase.from("messages").update({ unsent_at: new Date().toISOString(), content: null, media_url: null }).eq("id", msg.id);
+    setMessages((prev) => prev.map((m) => m.id === msg.id ? { ...m, unsent_at: new Date().toISOString(), content: null } : m));
   };
 
   // ─── Handle typing broadcast ───────────────────────────────────────────────
@@ -231,21 +258,36 @@ export default function ChatScreen() {
     }
     if (result.canceled || !result.assets[0]) return;
     const asset = result.assets[0];
-    setUploading(true);
-    setShowStickers(false);
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    try {
-      const mime = asset.mimeType ?? "image/jpeg";
-      const url = await uploadMedia(user.id, asset.uri, "image", mime);
-      const { data, error } = await supabase
-        .from("messages")
-        .insert({ sender_id: user.id, receiver_id: friendId, content: null, media_url: url, media_type: "image" })
-        .select().single();
-      if (!error && data) setMessages((prev) => [data as Message, ...prev]);
-    } catch (e) {
-      Alert.alert("Upload failed", e instanceof Error ? e.message : "Try again");
-    } finally {
-      setUploading(false);
+
+    const doUpload = async (viewOnce: boolean) => {
+      setUploading(true);
+      setShowStickers(false);
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      try {
+        const mime = asset.mimeType ?? "image/jpeg";
+        const url = await uploadMedia(user.id, asset.uri, "image", mime);
+        const rId = replyTo?.id ?? null;
+        setReplyTo(null);
+        const { data, error } = await supabase
+          .from("messages")
+          .insert({ sender_id: user.id, receiver_id: friendId, content: null, media_url: url, media_type: "image", is_view_once: viewOnce, reply_to_id: rId })
+          .select(`*, reply_to:messages(*)`).single();
+        if (!error && data) setMessages((prev) => [data as Message, ...prev]);
+      } catch (e) {
+        Alert.alert("Upload failed", e instanceof Error ? e.message : "Try again");
+      } finally {
+        setUploading(false);
+        setIsViewOnce(false);
+      }
+    };
+
+    if (isViewOnce) {
+      Alert.alert("Send as View Once?", "The recipient can only open this photo once.", [
+        { text: "Cancel", style: "cancel" },
+        { text: "Send Once", onPress: () => doUpload(true) },
+      ]);
+    } else {
+      await doUpload(false);
     }
   };
 
@@ -321,8 +363,11 @@ export default function ChatScreen() {
   const isOnline = friend?.status === "online";
 
   const renderMessage = ({ item, index }: { item: Message; index: number }) => {
+    if (!user) return null;
+    // Hide messages deleted for me
+    if (item.deleted_for_ids?.includes(user.id)) return null;
+
     const isMine = item.sender_id === user?.id;
-    // In an inverted FlatList, index+1 is the older message (shown above)
     const older = messages[index + 1];
     const showSeparator =
       !older ||
@@ -330,7 +375,19 @@ export default function ChatScreen() {
 
     let bubble: React.ReactNode;
     if (item.media_type === "image" && item.media_url) {
-      bubble = <ImageMessage uri={item.media_url} isMine={isMine} timestamp={item.created_at} />;
+      if (item.is_view_once) {
+        bubble = (
+          <ViewOnceImage
+            uri={item.media_url}
+            messageId={item.id}
+            isMine={isMine}
+            timestamp={item.created_at}
+            isViewed={!!item.view_once_viewed_at}
+          />
+        );
+      } else {
+        bubble = <ImageMessage uri={item.media_url} isMine={isMine} timestamp={item.created_at} />;
+      }
     } else if (item.media_type === "audio" && item.media_url) {
       bubble = (
         <AudioMessage
@@ -341,7 +398,17 @@ export default function ChatScreen() {
         />
       );
     } else {
-      bubble = <MessageBubble message={item} isMine={isMine} />;
+      bubble = (
+        <MessageBubble
+          message={item}
+          isMine={isMine}
+          senderName={friend?.display_name}
+          onReply={setReplyTo}
+          onUnsend={handleUnsend}
+          onDeleteForMe={handleDeleteForMe}
+          onDeleteForEveryone={handleDeleteForEveryone}
+        />
+      );
     }
 
     return (
@@ -435,6 +502,15 @@ export default function ChatScreen() {
       {/* Sticker picker */}
       {showStickers && <StickerPicker onSelect={handleStickerSelect} />}
 
+      {/* Reply preview bar */}
+      {replyTo && (
+        <ReplyPreview
+          message={replyTo}
+          senderName={replyTo.sender_id === user?.id ? "You" : friend?.display_name}
+          onCancel={() => setReplyTo(null)}
+        />
+      )}
+
       {/* Emoji quick-insert row */}
       {showEmoji && !showStickers && (
         <View style={[styles.emojiRow, { backgroundColor: colors.card, borderTopColor: colors.border }]}>
@@ -482,12 +558,17 @@ export default function ChatScreen() {
           </View>
         ) : (
           <View style={styles.inputRow}>
-            {/* Attach */}
-            <TouchableOpacity onPress={showImageOptions} style={[styles.iconBtn, { backgroundColor: colors.muted }]} disabled={uploading}>
+            {/* Attach — long press to toggle view-once */}
+            <TouchableOpacity
+              onPress={showImageOptions}
+              onLongPress={() => { setIsViewOnce((v) => !v); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
+              style={[styles.iconBtn, { backgroundColor: isViewOnce ? colors.primary + "40" : colors.muted }]}
+              disabled={uploading}
+            >
               {uploading ? (
                 <ActivityIndicator size="small" color={colors.primary} />
               ) : (
-                <Feather name="image" size={18} color={colors.mutedForeground} />
+                <Feather name={isViewOnce ? "eye" : "image"} size={18} color={isViewOnce ? colors.primary : colors.mutedForeground} />
               )}
             </TouchableOpacity>
 
